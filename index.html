@@ -120,6 +120,8 @@ hr{border:0;border-top:1px solid var(--line);margin:2px 0}
     <label class="fader">Sense <input type="range" id="sens" min="1" max="100" value="75"><output class="mono"></output></label>
     <div class="meter" aria-hidden="true"><span class="mono">level</span><div class="bar"><i id="lvl"></i><b id="thr"></b></div></div>
     <label class="fader">Heavy <input type="range" id="heavy" min="1" max="100" value="40"><output class="mono"></output></label>
+    <div class="seg" data-for="halo">Halo <button data-v="off">Off</button><button data-v="glow">Glow</button><button data-v="hit">Hit</button></div>
+    <label class="fader">Spread <input type="range" id="haloSize" min="5" max="200" value="50"><output class="mono"></output></label>
     <p class="msg" id="msg" hidden></p>
   </div>
   <div class="sec" data-sec="layout">
@@ -162,7 +164,7 @@ hr{border:0;border-top:1px solid var(--line);margin:2px 0}
     <button class="key wide2" id="reset">Put back</button>
   </div>
 </div>
-<input type="hidden" id="layoutType" value="lines"><input type="hidden" id="pieces" value="letters"><input type="hidden" id="sizeMode" value="off"><input type="hidden" id="colorMode" value="off"><input type="checkbox" id="randBg" hidden>
+<input type="hidden" id="halo" value="off"><input type="hidden" id="layoutType" value="lines"><input type="hidden" id="pieces" value="letters"><input type="hidden" id="sizeMode" value="off"><input type="hidden" id="colorMode" value="off"><input type="checkbox" id="randBg" hidden>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/opentype.js/1.3.4/opentype.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
@@ -176,12 +178,13 @@ if(!isPhone){                              // computers and tablets get a QR cod
 }else{
 const $ = id => document.getElementById(id);
 const cv = $("cv"), ctx = cv.getContext("2d");
-const ids = ["layoutType","letters","same","lines","size","gap","pieces","sizeMode","smin","smax","colorMode","color","ncol","bg","randBg","pm","heavy","sens"];
+const ids = ["layoutType","letters","same","lines","size","gap","pieces","sizeMode","smin","smax","colorMode","color","ncol","bg","randBg","pm","heavy","sens","halo","haloSize"];
 const play = {tilt:true, shake:true, tap:true, sound:false};   // which interactions are on
+let lastPal=[], flare=0;                   // the palette (halo colors come from it); flare: how big Hit halos are now, 0 to 1
 const store = {get(k){try{return localStorage.getItem(k)}catch(e){return null}}, set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 let font = null, seed = 1, page = {W:390, H:844, bg:"#fff"}, letters = [], world = null, bodies = [], tilting = false, live = false;
 const msg=t=>{$("msg").hidden=!t;$("msg").textContent=t||""};
-window.addEventListener("error",e=>msg("Error: "+e.message));
+window.addEventListener("error",e=>{if(e.filename&&e.message!=="Script error.")msg("Error: "+e.message)});   // Safari's detail-free "Script error." from outside libraries is skipped
 
 // ---------- settings
 const val = id => {const e=$(id);return e.type==="checkbox"?e.checked:e.type==="range"?+e.value:e.value};
@@ -277,7 +280,7 @@ function layout(){
   const R=rng(seed*9973+7), rnd=(a,b)=>a+R()*(b-a), pick=a=>a[Math.floor(R()*a.length)];
   const {W,H,M}=area(), AW=W-2*M;
   const S=val("size"), sMode=val("sizeMode"), cMode=val("colorMode"), lo_=Math.min(val("smin"),val("smax")), hi_=Math.max(val("smin"),val("smax"));
-  const palette=cMode==="off"?[val("color")]:Array.from({length:val("ncol")},()=>hex(R));
+  const palette=lastPal=cMode==="off"?[val("color")]:Array.from({length:val("ncol")},()=>hex(R));
   const bg=val("randBg")?hex(R):val("bg"), low=usable();
   if(!low.length)return {W,H,bg,placed:[]};
   const pair=dealer(R,low); let first=" ";
@@ -383,6 +386,7 @@ function setGravity(x,y){
   if(moved)for(const b of bodies)b&&b.setAwake(true);
 }
 function push(px,py,power){                // a blast from a point: tap or shake
+  flare=1;
   for(const b of bodies){
     if(!b)continue; const p=b.getPosition(), dx=p.x*S-px, dy=p.y*S-py, d=Math.max(30,Math.hypot(dx,dy));
     const f=b.getMass()*power*Math.min(1,(page.W*.6)/d);
@@ -391,6 +395,7 @@ function push(px,py,power){                // a blast from a point: tap or shake
   }
 }
 function jump(strength){                   // a beat: every letter jumps against gravity, some higher than others
+  flare=1;
   const g=Math.hypot(gravity.x,gravity.y)||1, ux=-gravity.x/g, uy=-(gravity.y||1)/g;
   for(const b of bodies){
     if(!b)continue; const f=b.getMass()*strength*(.35+Math.random()*.9);
@@ -499,6 +504,17 @@ function frame(now){
   while(acc>=1/60){if(world&&live)world.step(1/60,3,1);acc-=1/60}
   ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
   ctx.fillStyle=page.bg; ctx.fillRect(0,0,page.W,page.H);
+  const halo=val("halo"), big=val("haloSize")/100; flare*=Math.pow(.25,dt);   // Hit halos shrink away over about a second
+  if(halo!=="off"){                        // halos behind every letter: Glow grows and starts again; Hit flares on shake, tap and beat
+    ctx.lineJoin="round";
+    for(const l of letters){
+      const g=halo==="glow"?((now/2600+l.ph)%1)**2:flare, w=l.h*big*g; if(w<.5)continue;
+      ctx.save();
+      if(l.body){const p=l.body.getPosition();ctx.translate(p.x*S,p.y*S);ctx.rotate(l.body.getAngle());ctx.translate(-l.o.x,-l.o.y)}
+      l.hc.forEach((c,i)=>{ctx.strokeStyle=c;ctx.lineWidth=2*w*(3-i)/3;ctx.stroke(l.p2d)});
+      ctx.restore();
+    }
+  }
   for(const l of letters){
     ctx.fillStyle=l.c;
     if(l.body){const p=l.body.getPosition();ctx.save();ctx.translate(p.x*S,p.y*S);ctx.rotate(l.body.getAngle());ctx.translate(-l.o.x,-l.o.y);ctx.fill(l.p2d);ctx.restore()}
@@ -511,6 +527,8 @@ function rebuild(){
   const {W,H}=area(); S=W/14;
   cv.width=Math.round(W*devicePixelRatio); cv.height=Math.round(H*devicePixelRatio);
   const L=layout(); page={W:L.W,H:L.H,bg:L.bg}; letters=L.rings||buildLetters(L);
+  const R=Math.random, hpal=lastPal.length>1?lastPal:Array.from({length:4},()=>"#"+Math.floor(R()*16777216).toString(16).padStart(6,"0"));
+  for(const l of letters){const b=l.path.getBoundingBox();l.h=b.y2-b.y1;l.ph=R();l.hc=Array.from({length:3},()=>hpal[Math.floor(R()*hpal.length)])}   // halo: 3 bands, its own rhythm
   document.body.style.background=page.bg; document.querySelector('meta[name=theme-color]').content=page.bg;
   makeWorld(); live=tilting;
 }
@@ -557,11 +575,11 @@ if(stored)useFont(bytes(stored.data),stored.name); else useFont(bytes(BUILTIN),"
 
 // ---------- controls
 for(const id of ids){const e=$(id);if(e.type==="hidden")continue;
-  const on=()=>{if(id==="bg")$("randBg").checked=false;showOut();if(!["heavy","sens"].includes(id))rebuild();else save()};   // picking a background switches Random off
+  const on=()=>{if(id==="bg")$("randBg").checked=false;showOut();if(!["heavy","sens","haloSize"].includes(id))rebuild();else save()};   // these change the look live, without putting the letters back   // picking a background switches Random off
   e.addEventListener("input",on); if(e.type==="color")e.addEventListener("change",on);   // some iPhones only report a colour when the picker closes
 }
 $("heavy").addEventListener("change",rebuild);
-for(const g of document.querySelectorAll(".seg"))g.addEventListener("click",e=>{const b=e.target.closest("button");if(b){$(g.dataset.for).value=b.dataset.v;rebuild()}});
+for(const g of document.querySelectorAll(".seg"))g.addEventListener("click",e=>{const b=e.target.closest("button");if(b){$(g.dataset.for).value=b.dataset.v;if(g.dataset.for==="halo"){showOut();save()}else rebuild()}});
 $("kRandBg").addEventListener("click",()=>{$("randBg").checked=!$("randBg").checked;rebuild()});
 $("backChips").addEventListener("click",e=>{const b=e.target.closest("button[data-c]");if(b){$("bg").value=b.dataset.c;$("randBg").checked=false;rebuild()}});   // one tap: that background
 for(const k of ["tilt","shake","tap"])$("k"+k[0].toUpperCase()+k.slice(1)).addEventListener("click",()=>{play[k]=!play[k];if(k==="tilt"&&!play.tilt)setGravity(0,1);showOut();save()});
